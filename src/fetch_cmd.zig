@@ -43,7 +43,10 @@ pub fn main(io: std.Io, environ_map: *std.process.Environ.Map, gpa: std.mem.Allo
     for (toml.deps) |dep| {
         switch (dep.src) {
             .none => unreachable,
-            .path => return error.NotImplementedYet,
+            .path => |path| if (std.Io.Dir.cwd().openDir(io, path, .{})) |open| open.close(io) else |_| {
+                std.log.err("Path '{s}' of dependency '{s}' is not a directory", .{ path, dep.name });
+                return 1;
+            },
             .link => |link| {
                 const dep_dir_path: []const u8 = try gpa.print("{s}{c}{s}", .{ flint_pkg_path, std.fs.path.sep, link.sha256 });
                 defer gpa.free(dep_dir_path);
