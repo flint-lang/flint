@@ -22,6 +22,7 @@ pub fn main(io: std.Io, environ_map: *std.process.Environ.Map, gpa: std.mem.Allo
         \\.gitignore
         \\.pkg
         \\.gen
+        \\.log
         \\
         ,
     });
