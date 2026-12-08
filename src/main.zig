@@ -299,6 +299,33 @@ pub fn main(init: std.process.Init) !u8 {
             return 0;
         },
         .install => {
+            // Start by checking if the global `bin` directory exists, if not create it and fill it
+            {
+                const bin_path = try init.gpa.print("{s}{c}bin", .{ toolchain_path, std.fs.path.sep });
+                defer init.gpa.free(bin_path);
+                const bin_flintc = try init.gpa.print("{s}{c}flintc", .{ bin_path, std.fs.path.sep });
+                defer init.gpa.free(bin_flintc);
+                const bin_fls = try init.gpa.print("{s}{c}fls", .{ bin_path, std.fs.path.sep });
+                defer init.gpa.free(bin_fls);
+
+                const active_flintc = try init.gpa.print("{0s}{1c}toolchain{1c}active{1c}flintc", .{ toolchain_path, std.fs.path.sep });
+                defer init.gpa.free(active_flintc);
+                const active_fls = try init.gpa.print("{0s}{1c}toolchain{1c}active{1c}fls", .{ toolchain_path, std.fs.path.sep });
+                defer init.gpa.free(active_fls);
+
+                std.Io.Dir.cwd().createDir(init.io, bin_path, .default_dir) catch |err| switch (err) {
+                    error.PathAlreadyExists => {},
+                    else => return err,
+                };
+                std.Io.Dir.cwd().symLink(init.io, active_flintc, bin_flintc, .{}) catch |err| switch (err) {
+                    error.PathAlreadyExists => {},
+                    else => return err,
+                };
+                std.Io.Dir.cwd().symLink(init.io, active_fls, bin_fls, .{}) catch |err| switch (err) {
+                    error.PathAlreadyExists => {},
+                    else => return err,
+                };
+            }
             // Check if the to-be-installed version is already installed
             const already_installed: bool = blk: for ((try State.get(
                 init.io,
