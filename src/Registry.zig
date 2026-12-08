@@ -40,12 +40,17 @@ pub const Fip = struct {
 
     pub const Module = struct {
         language: []const u8,
-        platforms: []Platform,
+        releases: []Release,
 
-        pub const Platform = struct {
-            platform: []const u8,
-            url: []const u8,
-            shasum: []const u8,
+        pub const Release = struct {
+            version: []const u8,
+            platforms: []Platform,
+
+            pub const Platform = struct {
+                platform: []const u8,
+                url: []const u8,
+                shasum: []const u8,
+            };
         };
     };
 };
