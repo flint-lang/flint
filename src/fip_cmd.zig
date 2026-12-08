@@ -105,86 +105,7 @@ pub fn main(
             try printHelp(stdout);
             break :blk 0;
         },
-        .list => {
-            const fip_list = (try Registry.get(io, gpa, arena, toolchain_path)).fip;
-            var languages: std.ArrayList([]const u8) = .empty;
-            defer languages.deinit(gpa);
-            if (language) |lang| {
-                try languages.append(gpa, lang);
-            } else {
-                for (fip_list) |fip| {
-                    for (fip.modules) |module| {
-                        for (languages.items) |lang| {
-                            if (std.mem.eql(u8, lang, module.language)) {
-                                break;
-                            }
-                        } else {
-                            try languages.append(gpa, module.language);
-                        }
-                    }
-                }
-            }
-
-            if (language) |lang| {
-                try stdout.print(
-                    \\Available Interop Modules for the '{s}' language:
-                    \\
-                , .{lang});
-            } else {
-                try stdout.writeAll(
-                    \\Available Interop Modules:
-                    \\
-                    \\
-                );
-            }
-
-            const fip_installed_list = (try State.get(io, gpa, arena, toolchain_path)).fip_installed;
-            const fip_active_list = (try State.get(io, gpa, arena, toolchain_path)).fip_active;
-            for (languages.items) |lang| {
-                if (language == null) {
-                    try stdout.print("fip-{s}\n", .{lang});
-                }
-
-                for (fip_list, 1..) |fip, next_fip| {
-                    for (fip.modules) |module| {
-                        if (!std.mem.eql(u8, module.language, lang)) {
-                            continue;
-                        }
-                        for (module.releases, 1..) |release, next_release| {
-                            if (next_fip >= fip_list.len and next_release >= module.releases.len) {
-                                try stdout.print(" └─ {s}", .{release.version});
-                            } else {
-                                try stdout.print(" ├─ {s}", .{release.version});
-                            }
-
-                            for (fip_installed_list) |installed| {
-                                if (!std.mem.eql(u8, installed.language, lang)) {
-                                    continue;
-                                }
-                                for (installed.versions) |installed_version| {
-                                    if (!std.mem.eql(u8, installed_version, release.version)) {
-                                        continue;
-                                    }
-                                }
-                                try stdout.writeAll(" [installed]");
-                            }
-                            for (fip_active_list) |active| {
-                                if (!std.mem.eql(u8, active.language, lang)) {
-                                    continue;
-                                }
-                                if (!std.mem.eql(u8, active.version, release.version)) {
-                                    continue;
-                                }
-                                try stdout.writeAll(" [active]");
-                            }
-                            try stdout.writeByte('\n');
-                        }
-                    }
-                }
-            }
-            try stdout.flush();
-            return 0;
-        },
+        .list => list(io, gpa, arena, toolchain_path, stdout, language),
         .install => {
             std.log.debug("'install' command not implemented yet", .{});
             return 1;
@@ -237,4 +158,92 @@ fn printHelp(writer: *std.Io.Writer) !void {
         \\
     );
     try writer.flush();
+}
+
+fn list(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    toolchain_path: []const u8,
+    stdout: *std.Io.Writer,
+    language: ?[]const u8,
+) !u8 {
+    const fip_list = (try Registry.get(io, gpa, arena, toolchain_path)).fip;
+    var languages: std.ArrayList([]const u8) = .empty;
+    defer languages.deinit(gpa);
+    if (language) |lang| {
+        try languages.append(gpa, lang);
+    } else {
+        for (fip_list) |fip| {
+            for (fip.modules) |module| {
+                for (languages.items) |lang| {
+                    if (std.mem.eql(u8, lang, module.language)) {
+                        break;
+                    }
+                } else {
+                    try languages.append(gpa, module.language);
+                }
+            }
+        }
+    }
+
+    if (language) |lang| {
+        try stdout.print(
+            \\Available Interop Modules for the '{s}' language:
+            \\
+        , .{lang});
+    } else {
+        try stdout.writeAll(
+            \\Available Interop Modules:
+            \\
+            \\
+        );
+    }
+
+    const fip_installed_list = (try State.get(io, gpa, arena, toolchain_path)).fip_installed;
+    const fip_active_list = (try State.get(io, gpa, arena, toolchain_path)).fip_active;
+    for (languages.items) |lang| {
+        if (language == null) {
+            try stdout.print("fip-{s}\n", .{lang});
+        }
+
+        for (fip_list, 1..) |fip, next_fip| {
+            for (fip.modules) |module| {
+                if (!std.mem.eql(u8, module.language, lang)) {
+                    continue;
+                }
+                for (module.releases, 1..) |release, next_release| {
+                    if (next_fip >= fip_list.len and next_release >= module.releases.len) {
+                        try stdout.print(" └─ {s}", .{release.version});
+                    } else {
+                        try stdout.print(" ├─ {s}", .{release.version});
+                    }
+
+                    for (fip_installed_list) |installed| {
+                        if (!std.mem.eql(u8, installed.language, lang)) {
+                            continue;
+                        }
+                        for (installed.versions) |installed_version| {
+                            if (!std.mem.eql(u8, installed_version, release.version)) {
+                                continue;
+                            }
+                        }
+                        try stdout.writeAll(" [installed]");
+                    }
+                    for (fip_active_list) |active| {
+                        if (!std.mem.eql(u8, active.language, lang)) {
+                            continue;
+                        }
+                        if (!std.mem.eql(u8, active.version, release.version)) {
+                            continue;
+                        }
+                        try stdout.writeAll(" [active]");
+                    }
+                    try stdout.writeByte('\n');
+                }
+            }
+        }
+    }
+    try stdout.flush();
+    return 0;
 }
