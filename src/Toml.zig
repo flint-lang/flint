@@ -52,7 +52,7 @@ pub const Dep = struct {
 
             url: []const u8 = "",
             tag_or_rev: TagOrRev = .none,
-            sha256: []const u8 = "",
+            sha256: ?[]const u8 = null,
         };
     };
 };
@@ -299,7 +299,7 @@ fn parseDep(name: []const u8, table: toml.toml_datum_t) !Dep {
     var sha256_parsed: bool = false;
     var url: []const u8 = "";
     var tag_or_rev: Dep.Src.Link.TagOrRev = .none;
-    var sha256: []const u8 = "";
+    var sha256: ?[]const u8 = null;
 
     const fields = table.u.tab;
     if (fields.size > 0) {
@@ -371,11 +371,9 @@ fn parseDep(name: []const u8, table: toml.toml_datum_t) !Dep {
                 }
                 sha256_parsed = true;
                 const hash = std.mem.span(value.u.str.ptr);
-                if (!isValidSha256(hash)) {
-                    std.log.err("Field 'sha256' in dependency '{s}' must be exactly 64 lowercase hexadecimal characters", .{name});
-                    return error.InvalidSha256;
+                if (isValidSha256(hash)) {
+                    sha256 = hash;
                 }
-                sha256 = hash;
             } else {
                 std.log.err("Unrecognized field in dependency '{s}': {s}", .{ name, field_name });
                 return error.DependencyUnrecognizedField;

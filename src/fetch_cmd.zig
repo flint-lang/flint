@@ -49,9 +49,6 @@ pub fn main(io: std.Io, environ_map: *std.process.Environ.Map, gpa: std.mem.Allo
                 return 1;
             },
             .link => |link| {
-                const dep_dir_path: []const u8 = try gpa.print("{s}{c}{s}", .{ flint_pkg_path, std.fs.path.sep, link.sha256 });
-                defer gpa.free(dep_dir_path);
-
                 const full_url: []const u8 = switch (link.tag_or_rev) {
                     .none => unreachable,
                     .tag => |tag| try gpa.print("{s}/archive/refs/tags/{s}.tar.gz", .{ link.url, tag }),
@@ -59,19 +56,36 @@ pub fn main(io: std.Io, environ_map: *std.process.Environ.Map, gpa: std.mem.Allo
                 };
                 defer gpa.free(full_url);
 
-                const tmp_file_path: []const u8 = try gpa.print("{s}{c}{s}.tar.gz", .{ flint_pkg_cache_path, std.fs.path.sep, link.sha256 });
-                defer gpa.free(tmp_file_path);
+                const url_hash: []const u8 = try net.computeSHA256(gpa, full_url);
+                defer gpa.free(url_hash);
+                const pkg_file_path: []const u8 = try gpa.print("{s}{c}url-{s}.tar.gz", .{ flint_pkg_cache_path, std.fs.path.sep, url_hash });
+                defer gpa.free(pkg_file_path);
 
-                if (std.Io.Dir.cwd().openFile(io, tmp_file_path, .{})) |open| open.close(io) else |_| {
+                if (std.Io.Dir.cwd().openFile(io, pkg_file_path, .{})) |open| open.close(io) else |_| {
                     std.log.info("Fetching dependency '{s}'...", .{dep.name});
-                    try net.downloadFile(io, gpa, full_url, tmp_file_path);
-                    try net.checkFileIntegrity(io, gpa, tmp_file_path, link.sha256);
+                    try net.downloadFile(io, gpa, full_url, pkg_file_path);
+                    try net.checkFileIntegrity(io, gpa, pkg_file_path, link.sha256);
                 }
 
+                const pkg_hash: []const u8 = try net.computeFileSHA256(io, gpa, pkg_file_path);
+                defer gpa.free(pkg_hash);
+
+                if (link.sha256) |sha256| {
+                    if (!std.mem.eql(u8, sha256, pkg_hash)) {
+                        std.log.warn("Field '{s}.sha256' malformed\n         Expected: '{s}'\n         But got:  '{s}'", .{ dep.name, pkg_hash, sha256 });
+                        return 1;
+                    }
+                } else {
+                    std.log.warn("Field '{s}.sha256' malformed\n         Expected '{s}'", .{ dep.name, pkg_hash });
+                    return 1;
+                }
+
+                const dep_dir_path: []const u8 = try gpa.print("{s}{c}{s}", .{ flint_pkg_path, std.fs.path.sep, pkg_hash });
+                defer gpa.free(dep_dir_path);
                 if (std.Io.Dir.cwd().openDir(io, dep_dir_path, .{})) |open| open.close(io) else |_| {
                     try std.Io.Dir.cwd().deleteTree(io, dep_dir_path);
                     try std.Io.Dir.cwd().createDir(io, dep_dir_path, .default_dir);
-                    try extract.tarGz(io, gpa, tmp_file_path, dep_dir_path, 1);
+                    try extract.tarGz(io, gpa, pkg_file_path, dep_dir_path, 1);
                 }
             },
         }

@@ -83,16 +83,21 @@ pub fn checkFileIntegrity(
     io: std.Io,
     allocator: std.mem.Allocator,
     absolute_file_path: []const u8,
-    expected_sha256: []const u8,
+    expected_sha256: ?[]const u8,
 ) !void {
     std.log.info("Checking file integrity for {s} ...", .{absolute_file_path});
 
     const computed_hash: []const u8 = try computeFileSHA256(io, allocator, absolute_file_path);
     defer allocator.free(computed_hash);
-    if (!std.mem.eql(u8, computed_hash, expected_sha256)) {
+    if (expected_sha256 == null) {
+        std.log.info("SHA256 of file '{s}' is {s}", .{ absolute_file_path, computed_hash });
+        return;
+    }
+
+    if (!std.mem.eql(u8, computed_hash, expected_sha256.?)) {
         std.log.err("SHA256 hash mismatch for {s}\n\tExpected: {s}\n\tGot: {s}", .{
             absolute_file_path,
-            expected_sha256,
+            expected_sha256.?,
             computed_hash,
         });
         return error.HashMismatch;
@@ -101,20 +106,22 @@ pub fn checkFileIntegrity(
     std.log.info("File integrity check for {s} was successful", .{absolute_file_path});
 }
 
+pub fn computeSHA256(allocator: std.mem.Allocator, content: []const u8) ![]const u8 {
+    var hash: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(content, &hash, .{});
+    // Convert hash to lowercase hex string
+    return try allocator.dupe(u8, &std.fmt.bytesToHex(&hash, .lower));
+}
+
 /// Caller must free the returned string.
-fn computeFileSHA256(io: std.Io, allocator: std.mem.Allocator, file_path: []const u8) ![]const u8 {
+pub fn computeFileSHA256(io: std.Io, allocator: std.mem.Allocator, file_path: []const u8) ![]const u8 {
     const file = try std.Io.Dir.cwd().openFile(io, file_path, .{});
     defer file.close(io);
 
     const file_contents = try std.Io.Dir.cwd().readFileAlloc(io, file_path, allocator, .unlimited);
     defer allocator.free(file_contents);
 
-    // Compute SHA256 hash
-    var hash: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(file_contents, &hash, .{});
-
-    // Convert hash to lowercase hex string
-    return try allocator.dupe(u8, &std.fmt.bytesToHex(&hash, .lower));
+    return try computeSHA256(allocator, file_contents);
 }
 
 const Progress = struct {
