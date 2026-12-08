@@ -191,7 +191,7 @@ pub fn main(init: std.process.Init) !u8 {
             try printHelp(stdout);
             return 0;
         },
-        .fip => return fip_cmd.main(init.io, allocator, iter),
+        .fip => return fip_cmd.main(init.io, allocator, init.arena.allocator(), toolchain_path, iter),
         .target => return target_cmd.main(init.io, allocator, init.arena.allocator(), toolchain_path, iter),
         .list => {
             const toolchains = (try Registry.get(init.io, allocator, init.arena.allocator(), toolchain_path)).toolchain;

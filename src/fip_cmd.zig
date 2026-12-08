@@ -1,6 +1,9 @@
 const std = @import("std");
 const clap = @import("clap");
 
+const Registry = @import("Registry.zig");
+const State = @import("State.zig");
+
 const Commands = enum {
     help,
     list,
@@ -9,12 +12,9 @@ const Commands = enum {
     remove,
     @"switch",
 };
-const Languages = enum {
-    c,
-};
 const parsers = .{
     .command = clap.parsers.enumeration(Commands),
-    .language = clap.parsers.enumeration(Languages),
+    .language = clap.parsers.string,
     .version = clap.parsers.string,
 };
 const params = clap.parseParamsComptime(
@@ -28,7 +28,13 @@ const version_params = clap.parseParamsComptime(
     \\<version>
 );
 
-pub fn main(io: std.Io, gpa: std.mem.Allocator, iter_start: std.process.Args.Iterator) !u8 {
+pub fn main(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    toolchain_path: []const u8,
+    iter_start: std.process.Args.Iterator,
+) !u8 {
     var iter: std.process.Args.Iterator = iter_start;
 
     var stdout_writer = std.Io.File.stdout().writer(io, &.{});
@@ -53,8 +59,8 @@ pub fn main(io: std.Io, gpa: std.mem.Allocator, iter_start: std.process.Args.Ite
         try printHelp(stderr);
         return 1;
     };
-    const language: Languages = switch (command) {
-        .help => .c,
+    const language: ?[]const u8 = switch (command) {
+        .help => null,
         else => blk: {
             var language_res = try clap.parseEx(clap.Help, &language_params, parsers, &iter, .{
                 .diagnostic = &diag,
@@ -62,16 +68,19 @@ pub fn main(io: std.Io, gpa: std.mem.Allocator, iter_start: std.process.Args.Ite
                 .terminating_positional = 0,
             });
             defer language_res.deinit();
-            break :blk language_res.positionals[0] orelse {
-                std.log.err("Missing required argument <language> for subcommand '{s}'", .{@tagName(command)});
-                try printHelp(stderr);
-                return 1;
-            };
+            break :blk language_res.positionals[0] orelse
+                if (command == .list)
+                    // The 'list' command allows for the <langauge> field to be left out
+                    null
+                else {
+                    std.log.err("Missing required argument <language> for subcommand '{s}'", .{@tagName(command)});
+                    try printHelp(stderr);
+                    return 1;
+                };
         },
     };
-    _ = language;
-    const version: []const u8 = switch (command) {
-        .help, .list => &.{},
+    const version: ?[]const u8 = switch (command) {
+        .help, .list => null,
         else => blk: {
             var version_res = try clap.parseEx(clap.Help, &version_params, parsers, &iter, .{
                 .diagnostic = &diag,
@@ -79,11 +88,15 @@ pub fn main(io: std.Io, gpa: std.mem.Allocator, iter_start: std.process.Args.Ite
                 .terminating_positional = 0,
             });
             defer version_res.deinit();
-            break :blk version_res.positionals[0] orelse {
-                std.log.err("Missing required argument <version> for subcommand '{s}'", .{@tagName(command)});
-                try printHelp(stderr);
-                return 1;
-            };
+            break :blk version_res.positionals[0] orelse
+                if (command != .@"switch")
+                    // The 'switch' command is the only one which has a hard requirement for the '<version>' argument to be present
+                    null
+                else {
+                    std.log.err("Missing required argument <version> for subcommand '{s}'", .{@tagName(command)});
+                    try printHelp(stderr);
+                    return 1;
+                };
         },
     };
     _ = version;
@@ -93,8 +106,84 @@ pub fn main(io: std.Io, gpa: std.mem.Allocator, iter_start: std.process.Args.Ite
             break :blk 0;
         },
         .list => {
-            std.log.debug("'list' command not implemented yet", .{});
-            return 1;
+            const fip_list = (try Registry.get(io, gpa, arena, toolchain_path)).fip;
+            var languages: std.ArrayList([]const u8) = .empty;
+            defer languages.deinit(gpa);
+            if (language) |lang| {
+                try languages.append(gpa, lang);
+            } else {
+                for (fip_list) |fip| {
+                    for (fip.modules) |module| {
+                        for (languages.items) |lang| {
+                            if (std.mem.eql(u8, lang, module.language)) {
+                                break;
+                            }
+                        } else {
+                            try languages.append(gpa, module.language);
+                        }
+                    }
+                }
+            }
+
+            if (language) |lang| {
+                try stdout.print(
+                    \\Available Interop Modules for the '{s}' language:
+                    \\
+                , .{lang});
+            } else {
+                try stdout.writeAll(
+                    \\Available Interop Modules:
+                    \\
+                    \\
+                );
+            }
+
+            const fip_installed_list = (try State.get(io, gpa, arena, toolchain_path)).fip_installed;
+            const fip_active_list = (try State.get(io, gpa, arena, toolchain_path)).fip_active;
+            for (languages.items) |lang| {
+                if (language == null) {
+                    try stdout.print("fip-{s}\n", .{lang});
+                }
+
+                for (fip_list, 1..) |fip, next_fip| {
+                    for (fip.modules) |module| {
+                        if (!std.mem.eql(u8, module.language, lang)) {
+                            continue;
+                        }
+                        for (module.releases, 1..) |release, next_release| {
+                            if (next_fip >= fip_list.len and next_release >= module.releases.len) {
+                                try stdout.print(" └─ {s}", .{release.version});
+                            } else {
+                                try stdout.print(" ├─ {s}", .{release.version});
+                            }
+
+                            for (fip_installed_list) |installed| {
+                                if (!std.mem.eql(u8, installed.language, lang)) {
+                                    continue;
+                                }
+                                for (installed.versions) |installed_version| {
+                                    if (!std.mem.eql(u8, installed_version, release.version)) {
+                                        continue;
+                                    }
+                                }
+                                try stdout.writeAll(" [installed]");
+                            }
+                            for (fip_active_list) |active| {
+                                if (!std.mem.eql(u8, active.language, lang)) {
+                                    continue;
+                                }
+                                if (!std.mem.eql(u8, active.version, release.version)) {
+                                    continue;
+                                }
+                                try stdout.writeAll(" [active]");
+                            }
+                            try stdout.writeByte('\n');
+                        }
+                    }
+                }
+            }
+            try stdout.flush();
+            return 0;
         },
         .install => {
             std.log.debug("'install' command not implemented yet", .{});
@@ -131,15 +220,20 @@ fn printHelp(writer: *std.Io.Writer) !void {
         \\
         \\Available commands are:
         \\  help                            Print this help message
-        \\  list <language>                 List all available and installed versions of the 'fip-<language>'
-        \\                                  Interop Module
-        \\  install <language> <version>    Install a specific <version> of the 'fip-<language>' IM
-        \\  update <language> <version>     Check for updates of the 'fip-<language>' IM
-        \\  remove <language> <version>     Remove a specific version of the 'fip-<language>' IM
+        \\  list [<language>]               List all available and installed versions of the 'fip-<language>'
+        \\                                  Interop Module.
+        \\                                  Lists all available and installed interop modules from all
+        \\                                  languages if no '<language>' option is provided
+        \\  install <language> [<version>]  Install a specific <version> of the 'fip-<language>' IM
+        \\                                  Installs the IM used by the currently active Flint version if no
+        \\                                  '<version>' option is provided
+        \\  update <language> [<version>]   Check for updates of the 'fip-<language>' IM
+        \\                                  Checks the IM used by the currently active Flint version if no
+        \\                                  '<version>' option is provided
+        \\  remove <language> [<version>]   Remove a specific version of the 'fip-<language>' IM
+        \\                                  Removes the IM used by the currently active Flint version if no
+        \\                                  '<version>' option is provided
         \\  switch <language> <version>     Use specific version of the 'fip-<language>' IM
-        \\
-        \\Available languages are:
-        \\  c   The C programming language Interop Module
         \\
     );
     try writer.flush();

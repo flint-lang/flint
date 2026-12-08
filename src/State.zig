@@ -5,16 +5,23 @@ const Self = @This();
 const Registry = @import("Registry.zig");
 const Triple = @import("target_cmd.zig").Triple;
 
+const FipActive = struct {
+    language: []const u8,
+    version: []const u8,
+};
+const FipInstalled = struct {
+    language: []const u8,
+    versions: [][]const u8,
+};
+
 var state: ?Self = null;
 
 toolchain_active: ?[]const u8,
 toolchain_installed: [][]const u8,
 bundle_active: ?[]const u8,
 bundle_installed: [][]const u8,
-fip_active: ?[]const u8,
-fip_installed: struct {
-    c: [][]const u8,
-},
+fip_active: []FipActive,
+fip_installed: []FipInstalled,
 installed_targets: []Triple,
 
 pub fn get(io: std.Io, allocator: std.mem.Allocator, arena: std.mem.Allocator, toolchain_path: []const u8) !Self {
@@ -37,10 +44,8 @@ pub fn get(io: std.Io, allocator: std.mem.Allocator, arena: std.mem.Allocator, t
             \\    .toolchain_installed = .{},
             \\    .bundle_active = null,
             \\    .bundle_installed = .{},
-            \\    .fip_active = null,
-            \\    .fip_installed = .{
-            \\        .c = .{},
-            \\    },
+            \\    .fip_active = .{},
+            \\    .fip_installed = .{},
             \\    .installed_targets = .{},
             \\}
             \\
@@ -81,14 +86,26 @@ pub fn get(io: std.Io, allocator: std.mem.Allocator, arena: std.mem.Allocator, t
     }
     state.?.bundle_installed = new_bundle;
 
-    if (state.?.fip_active) |active| {
-        state.?.fip_active = try allocator.dupe(u8, active);
+    const new_fip_active = try allocator.alloc(FipActive, state.?.fip_active.len);
+    for (state.?.fip_active, 0..) |active, i| {
+        new_fip_active[i] = .{
+            .language = try allocator.dupe(u8, active.language),
+            .version = try allocator.dupe(u8, active.version),
+        };
     }
-    const new_fip_c = try allocator.alloc([]const u8, state.?.fip_installed.c.len);
-    for (0..state.?.fip_installed.c.len) |i| {
-        new_fip_c[i] = try allocator.dupe(u8, state.?.fip_installed.c[i]);
+    state.?.fip_active = new_fip_active;
+
+    const new_fip_installed = try allocator.alloc(FipInstalled, state.?.fip_installed.len);
+    for (state.?.fip_installed, 0..) |installed, i| {
+        new_fip_installed[i] = .{
+            .language = try allocator.dupe(u8, installed.language),
+            .versions = try allocator.alloc([]const u8, installed.versions.len),
+        };
+        for (installed.versions, 0..) |version, j| {
+            new_fip_installed[i].versions[j] = try allocator.dupe(u8, version);
+        }
     }
-    state.?.fip_installed.c = new_fip_c;
+    state.?.fip_installed = new_fip_installed;
 
     const new_targets = try allocator.alloc(Triple, state.?.installed_targets.len);
     for (0..state.?.installed_targets.len) |i| {
@@ -117,13 +134,19 @@ pub fn deinit(allocator: std.mem.Allocator) void {
         allocator.free(installed);
     }
     allocator.free(state.?.bundle_installed);
-    if (state.?.fip_active) |active| {
-        allocator.free(active);
+    for (state.?.fip_active) |active| {
+        allocator.free(active.language);
+        allocator.free(active.version);
     }
-    for (state.?.fip_installed.c) |installed| {
-        allocator.free(installed);
+    allocator.free(state.?.fip_active);
+    for (state.?.fip_installed) |installed| {
+        allocator.free(installed.language);
+        for (installed.versions) |version| {
+            allocator.free(version);
+        }
+        allocator.free(installed.versions);
     }
-    allocator.free(state.?.fip_installed.c);
+    allocator.free(state.?.fip_installed);
     allocator.free(state.?.installed_targets);
     state = null;
 }
@@ -144,7 +167,7 @@ pub fn dump(writer: *std.Io.Writer) !void {
     } else {
         try writer.print(
             \\.{{
-            \\    .toolchain_active = "{s}",
+            \\    .toolchain_active = {q},
             \\
         , .{state.?.toolchain_active.?});
     }
@@ -160,7 +183,7 @@ pub fn dump(writer: *std.Io.Writer) !void {
         );
         for (state.?.toolchain_installed) |installed| {
             try writer.print(
-                \\        "{s}",
+                \\        {q},
                 \\
             , .{installed});
         }
@@ -177,7 +200,7 @@ pub fn dump(writer: *std.Io.Writer) !void {
         );
     } else {
         try writer.print(
-            \\    .bundle_active = "{s}",
+            \\    .bundle_active = {q},
             \\
         , .{state.?.bundle_active.?});
     }
@@ -193,7 +216,7 @@ pub fn dump(writer: *std.Io.Writer) !void {
         );
         for (state.?.bundle_installed) |installed| {
             try writer.print(
-                \\        "{s}",
+                \\        {q},
                 \\
             , .{installed});
         }
@@ -203,36 +226,69 @@ pub fn dump(writer: *std.Io.Writer) !void {
         );
     }
 
-    if (state.?.fip_active == null) {
+    if (state.?.fip_active.len == 0) {
         try writer.writeAll(
-            \\    .fip_active = null,
+            \\    .fip_active = .{},
             \\
         );
     } else {
-        try writer.print(
-            \\    .fip_active = "{s}",
-            \\
-        , .{state.?.fip_active.?});
-    }
-
-    try writer.writeAll(
-        \\    .fip_installed = .{
-        \\        .c = .{
-    );
-    if (state.?.fip_installed.c.len == 0) {
         try writer.writeAll(
-            \\},
+            \\    .fip_active = .{
             \\
         );
-    } else {
-        for (state.?.fip_installed.c) |installed| {
+        for (state.?.fip_active) |active| {
             try writer.print(
-                \\            \"{s}\",
-                \\
-            , .{installed});
+                \\        .{{
+                \\            .language = {q},
+                \\            .version = {q},
+                \\        }},
+            , active);
         }
         try writer.writeAll(
-            \\        },
+            \\    },
+            \\
+        );
+    }
+
+    if (state.?.fip_installed.len == 0) {
+        try writer.writeAll(
+            \\    .fip_installed = .{},
+            \\
+        );
+    } else {
+        try writer.writeAll(
+            \\    .fip_installed = .{
+            \\
+        );
+        for (state.?.fip_installed) |installed| {
+            try writer.print(
+                \\        .{{
+                \\            .language = {q},
+            , .{installed.language});
+            if (installed.versions.len == 0) {
+                try writer.writeAll(
+                    \\            .versions = .{},
+                    \\
+                );
+            } else {
+                try writer.writeAll(
+                    \\            .versions = .{
+                    \\
+                );
+                for (installed.versions) |version| {
+                    try writer.print(
+                        \\                {q},
+                        \\
+                    , .{version});
+                }
+                try writer.writeAll(
+                    \\            },
+                    \\
+                );
+            }
+        }
+        try writer.writeAll(
+            \\    },
             \\
         );
     }
