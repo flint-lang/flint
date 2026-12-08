@@ -397,6 +397,59 @@ pub fn addTargetInstalled(io: std.Io, allocator: std.mem.Allocator, toolchain_pa
     try save(io, allocator, toolchain_path);
 }
 
+pub fn addFipInstalled(io: std.Io, allocator: std.mem.Allocator, toolchain_path: []const u8, language: []const u8, version: []const u8) !void {
+    std.debug.assert(state != null);
+    for (state.?.fip_active) |*active| {
+        if (std.mem.eql(u8, active.language, language)) {
+            break;
+        }
+    } else {
+        // No active version of FIP for that language, so we add it and set this version to the active one
+        const active = &state.?.fip_active;
+        active.* = try allocator.realloc(active.*, active.len + 1);
+        active.*[active.len - 1].language = try allocator.dupe(u8, language);
+        active.*[active.len - 1].version = try allocator.dupe(u8, version);
+    }
+
+    loop: for (state.?.fip_installed) |*installed| {
+        if (!std.mem.eql(u8, installed.language, language)) {
+            continue;
+        }
+
+        for (installed.versions) |ver| {
+            if (std.mem.eql(u8, ver, version)) {
+                // Already present, we dont need to add it to the list
+                break :loop;
+            }
+        }
+        // Newly added, so we need to add it to the list, but we insert it sorted
+        var insert: usize = 0;
+        for (installed.versions) |ver| {
+            switch (std.mem.order(u8, ver, version)) {
+                .lt => {},
+                .eq => unreachable,
+                .gt => break,
+            }
+            insert += 1;
+        }
+        installed.versions = try allocator.realloc(installed.versions, installed.versions.len + 1);
+        @memmove(
+            installed.versions[(insert + 1)..installed.versions.len],
+            installed.versions[insert..(installed.versions.len - 1)],
+        );
+        installed.versions[insert] = try allocator.dupe(u8, version);
+        break;
+    } else {
+        // Language not found in the installed list, so we need to add it to it
+        const inst = &state.?.fip_installed;
+        inst.* = try allocator.realloc(inst.*, inst.len + 1);
+        inst.*[inst.len - 1].language = try allocator.dupe(u8, language);
+        inst.*[inst.len - 1].versions = try allocator.alloc([]const u8, 1);
+        inst.*[inst.len - 1].versions[0] = try allocator.dupe(u8, version);
+    }
+    try save(io, allocator, toolchain_path);
+}
+
 pub fn removeToolchainInstalled(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -536,6 +589,75 @@ pub fn setActiveToolchain(
     try save(io, allocator, toolchain_path);
 }
 
+pub fn setActiveFip(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    toolchain_path: []const u8,
+    language: []const u8,
+    version: []const u8,
+) !u8 {
+    _ = try get(io, allocator, arena, toolchain_path);
+
+    loop: for ((try Registry.get(io, allocator, arena, toolchain_path)).fip) |fip| {
+        if (!std.mem.startsWith(u8, version, fip.version)) {
+            continue;
+        }
+        for (fip.modules) |module| {
+            if (!std.mem.eql(u8, module.language, language)) {
+                continue;
+            }
+            for (module.releases) |release| {
+                if (std.mem.eql(u8, release.version, version)) {
+                    // This version does indeed exist for this version, we can continue
+                    break :loop;
+                }
+            }
+        }
+    } else {
+        std.log.err(
+            \\Version '{0s}' is not a valid version for the '{1s}' language.
+            \\       Run 'flint fip list {1s}' to get a list of all available versions for the '{1s}' language.
+        , .{ version, language });
+        return 1;
+    }
+
+    loop: for (state.?.fip_installed) |installed| {
+        if (!std.mem.eql(u8, language, installed.language)) {
+            continue;
+        }
+        for (installed.versions) |ver| {
+            if (std.mem.eql(u8, version, ver)) {
+                // Everything okay, the version we want to switch to is installed
+                break :loop;
+            }
+        }
+    } else {
+        std.log.err("Version '{0s}' is not yet installed. Run 'flint fip install {0s}' first.", .{version});
+        return 1;
+    }
+
+    for (state.?.fip_active) |*active| {
+        if (std.mem.eql(u8, active.language, language)) {
+            if (std.mem.eql(u8, active.version, version)) {
+                return 0;
+            }
+            allocator.free(active.version);
+            active.version = try allocator.dupe(u8, version);
+            break;
+        }
+    } else {
+        // This language is not yet part of the active list so we need to add it
+        const active = &state.?.fip_active;
+        active.* = try allocator.realloc(active.*, active.len + 1);
+        active.*[active.len - 1].language = try allocator.dupe(u8, language);
+        active.*[active.len - 1].version = try allocator.dupe(u8, version);
+    }
+
+    try save(io, allocator, toolchain_path);
+    return 0;
+}
+
 fn save(io: std.Io, allocator: std.mem.Allocator, toolchain_path: []const u8) !void {
     const state_path: []const u8 = switch (builtin.os.tag) {
         .windows => try allocator.print("{s}\\state.zon", .{toolchain_path}),
@@ -590,5 +712,27 @@ fn save(io: std.Io, allocator: std.mem.Allocator, toolchain_path: []const u8) !v
         defer allocator.free(target_path);
 
         try std.Io.Dir.cwd().symLink(io, target_path, active_bundle_path, .{ .is_directory = true });
+    }
+
+    for (state.?.fip_active) |active| {
+        const active_fip_path = try allocator.print("{0s}{1c}fip{1c}{2s}{1c}active", .{ toolchain_path, sep, active.language });
+        defer allocator.free(active_fip_path);
+
+        if (builtin.os.tag == .windows) {
+            std.Io.Dir.cwd().deleteDir(io, active_fip_path) catch |err| switch (err) {
+                error.FileNotFound => {},
+                else => return err,
+            };
+        } else {
+            std.Io.Dir.cwd().deleteFile(io, active_fip_path) catch |err| switch (err) {
+                error.FileNotFound => {},
+                else => return err,
+            };
+        }
+
+        const target_fip_path = try allocator.print("{0s}{1c}fip{1c}{2s}{1c}{3s}", .{ toolchain_path, sep, active.language, active.version });
+        defer allocator.free(target_fip_path);
+
+        try std.Io.Dir.cwd().symLink(io, target_fip_path, active_fip_path, .{ .is_directory = true });
     }
 }

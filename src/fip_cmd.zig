@@ -1,5 +1,8 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const clap = @import("clap");
+
+const net = @import("net.zig");
 
 const Registry = @import("Registry.zig");
 const State = @import("State.zig");
@@ -37,6 +40,9 @@ pub fn main(
 ) !u8 {
     var iter: std.process.Args.Iterator = iter_start;
 
+    var stdin_buffer: [16]u8 = @splat(0);
+    var stdin_reader = std.Io.File.stdin().reader(io, &stdin_buffer);
+    const stdin = &stdin_reader.interface;
     var stdout_writer = std.Io.File.stdout().writer(io, &.{});
     const stdout = &stdout_writer.interface;
     var stderr_writer = std.Io.File.stderr().writer(io, &.{});
@@ -99,17 +105,13 @@ pub fn main(
                 };
         },
     };
-    _ = version;
     return switch (command) {
         .help => blk: {
             try printHelp(stdout);
             break :blk 0;
         },
         .list => list(io, gpa, arena, toolchain_path, stdout, language),
-        .install => {
-            std.log.debug("'install' command not implemented yet", .{});
-            return 1;
-        },
+        .install => install(io, gpa, arena, toolchain_path, stdin, stdout, language, version),
         .update => {
             std.log.debug("'update' command not implemented yet", .{});
             return 1;
@@ -118,10 +120,7 @@ pub fn main(
             std.log.debug("'remove' command not implemented yet", .{});
             return 1;
         },
-        .@"switch" => {
-            std.log.debug("'switch' command not implemented yet", .{});
-            return 1;
-        },
+        .@"switch" => State.setActiveFip(io, gpa, arena, toolchain_path, language.?, version.?),
     };
 }
 
@@ -253,4 +252,194 @@ fn list(
     }
     try stdout.flush();
     return 0;
+}
+
+fn install(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    toolchain_path: []const u8,
+    stdin: *std.Io.Reader,
+    stdout: *std.Io.Writer,
+    language: ?[]const u8,
+    version: ?[]const u8,
+) !u8 {
+    const fip_list = (try Registry.get(io, gpa, arena, toolchain_path)).fip;
+    var release: ?Registry.Fip.Module.Release = null;
+
+    const target_fip_version: ?[]const u8 =
+        if (version != null)
+            null
+        else if ((try State.get(io, gpa, arena, toolchain_path)).toolchain_active) |active| blk: {
+            for ((try Registry.get(io, gpa, arena, toolchain_path)).toolchain) |toolchain| {
+                if (!std.mem.eql(u8, active, toolchain.version)) {
+                    continue;
+                }
+                break :blk toolchain.fip_version;
+            } else unreachable;
+        } else {
+            std.log.err(
+                \\Cannot call 'flint fip install {s}' with no Flint toolchain installed
+                \\         Please install a Flint toolchain using 'flint install' first or manually pass the IM <version>
+                \\         to install
+            , .{language.?});
+            return 1;
+        };
+
+    loop: for (fip_list) |fip| {
+        if (target_fip_version) |target| {
+            if (!std.mem.eql(u8, fip.version, target)) {
+                continue;
+            }
+        } else if (version) |ver| {
+            if (!std.mem.startsWith(u8, ver, fip.version)) {
+                continue;
+            }
+        }
+        for (fip.modules) |module| {
+            if (!std.mem.eql(u8, module.language, language.?)) {
+                continue;
+            }
+            if (version) |ver| {
+                for (module.releases) |rel| {
+                    if (!std.mem.eql(u8, rel.version, ver)) {
+                        continue;
+                    }
+                    release = rel;
+                    break :loop;
+                } else {
+                    std.log.err("Requested version '{s}' for language '{s}' not found", .{ ver, language.? });
+                    return 1;
+                }
+            } else if (module.releases.len > 0) {
+                release = module.releases[0];
+                break :loop;
+            }
+        }
+    }
+    std.debug.assert(release != null);
+
+    const fip_path = try gpa.print("{s}{c}fip", .{ toolchain_path, std.fs.path.sep });
+    defer gpa.free(fip_path);
+
+    {
+        // Make sure the symlink for the 'fip-<language>' binary in the global 'bin' path exists
+        const bin_path = try gpa.print("{0s}{1c}bin{1c}fip-{2s}", .{ toolchain_path, std.fs.path.sep, language.? });
+        defer gpa.free(bin_path);
+
+        const active_path = try gpa.print("{0s}{1c}{2s}{1c}active{1c}fip-{2s}", .{ fip_path, std.fs.path.sep, language.? });
+        defer gpa.free(active_path);
+
+        std.Io.Dir.cwd().symLink(io, active_path, bin_path, .{}) catch |err| switch (err) {
+            error.PathAlreadyExists => {},
+            else => return err,
+        };
+    }
+
+    // Check if the to-be-installed version is already installed
+    const already_installed: bool = blk: for ((try State.get(io, gpa, arena, toolchain_path)).fip_installed) |installed| {
+        if (!std.mem.eql(u8, installed.language, language.?)) {
+            continue;
+        }
+        for (installed.versions) |ver| {
+            if (std.mem.eql(u8, ver, release.?.version)) {
+                break :blk true;
+            }
+        }
+    } else false;
+    if (already_installed) {
+        try stdout.print("Version '{s}' is already installed. Do you want to re-install it? [y/N] ", .{release.?.version});
+        var out_buffer: [16]u8 = @splat(0);
+        var out: std.Io.Writer = .fixed(&out_buffer);
+        out_buffer[try stdin.streamDelimiter(&out, '\n')] = '\n';
+        switch (out_buffer[0]) {
+            'y', 'Y' => {},
+            'n', 'N', '\n' => return 0,
+            else => {
+                std.log.err("Expected one of 'y', 'Y', 'n' or 'N' but got '{c}'", .{out_buffer[0]});
+                return 1;
+            },
+        }
+    }
+
+    if (try getPlatformArtifact(release.?)) |artifact| {
+        try installPlatformArtifact(io, gpa, artifact, toolchain_path, language.?, release.?.version);
+    } else {
+        std.log.err("Could not find suitable platform for this system: {s}-{s}", .{ @tagName(builtin.cpu.arch), @tagName(builtin.os.tag) });
+        return 1;
+    }
+    try State.addFipInstalled(io, gpa, toolchain_path, language.?, release.?.version);
+    return 0;
+}
+
+fn getPlatformArtifact(release: Registry.Fip.Module.Release) !?Registry.Fip.Module.Release.Platform {
+    for (release.platforms) |platform| {
+        var split_iterator = std.mem.splitScalar(u8, platform.platform, '-');
+        const arch = blk2: {
+            const arch_str = split_iterator.next() orelse {
+                std.log.err("Platform string does not start with architecture: {s}", .{platform.platform});
+                return null;
+            };
+            break :blk2 std.meta.stringToEnum(std.Target.Cpu.Arch, arch_str) orelse {
+                std.log.err("Invalid architecture detected in registry: {s}", .{arch_str});
+                return null;
+            };
+        };
+        const os = blk2: {
+            const platform_str = split_iterator.next() orelse {
+                std.log.err("Artifact string does not end with platform: {s}", .{platform.platform});
+                return null;
+            };
+            break :blk2 std.meta.stringToEnum(std.Target.Os.Tag, platform_str) orelse {
+                std.log.err("Invalid platform detected in registry: {s}", .{platform_str});
+                return null;
+            };
+        };
+        std.debug.assert(split_iterator.next() == null);
+        if (builtin.cpu.arch != arch) {
+            continue;
+        }
+        if (builtin.os.tag != os) {
+            continue;
+        }
+        return platform;
+    }
+    return null;
+}
+
+fn installPlatformArtifact(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    artifact: Registry.Fip.Module.Release.Platform,
+    toolchain_path: []const u8,
+    language: []const u8,
+    version: []const u8,
+) !void {
+    const sep = std.Io.Dir.path.sep;
+    const fip_path = try allocator.print("{s}{c}fip", .{ toolchain_path, sep });
+    defer allocator.free(fip_path);
+    try std.Io.Dir.cwd().createDirPath(io, fip_path);
+
+    const fip_language_path = try allocator.print("{s}{c}{s}", .{ fip_path, sep, language });
+    defer allocator.free(fip_language_path);
+    try std.Io.Dir.cwd().createDirPath(io, fip_language_path);
+
+    const fip_install_path = try allocator.print("{s}{c}{s}", .{ fip_language_path, sep, version });
+    defer allocator.free(fip_install_path);
+    try std.Io.Dir.cwd().createDirPath(io, fip_install_path);
+    errdefer std.Io.Dir.cwd().deleteTree(io, fip_install_path) catch @panic("Dir Deletion Failed");
+
+    const ext: []const u8 = if (builtin.os.tag == .windows) ".exe" else "";
+
+    const fip_bin_path = try allocator.print("{s}{c}fip-{s}{s}", .{ fip_install_path, sep, language, ext });
+    defer allocator.free(fip_bin_path);
+
+    try net.downloadFile(io, allocator, artifact.url, fip_bin_path);
+    try net.checkFileIntegrity(io, allocator, fip_bin_path, artifact.shasum);
+
+    if (builtin.os.tag != .windows) {
+        const flintc_file = try std.Io.Dir.cwd().openFile(io, fip_bin_path, .{});
+        defer flintc_file.close(io);
+        try flintc_file.setPermissions(io, .executable_file);
+    }
 }
