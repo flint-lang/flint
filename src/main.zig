@@ -486,16 +486,12 @@ fn installPlatformArtifacts(
     try std.Io.Dir.cwd().createDirPath(io, toolchain_install_path);
     errdefer std.Io.Dir.cwd().deleteTree(io, toolchain_install_path) catch @panic("Dir Deletion Failed");
 
-    const toolchain_bin_path = try std.fmt.allocPrint(allocator, "{s}{c}bin", .{ toolchain_install_path, sep });
-    defer allocator.free(toolchain_bin_path);
-    try std.Io.Dir.cwd().createDirPath(io, toolchain_bin_path);
-
     const ext: []const u8 = if (builtin.os.tag == .windows) ".exe" else "";
 
-    const flintc_bin_path = try std.fmt.allocPrint(allocator, "{s}{c}flintc{s}", .{ toolchain_bin_path, sep, ext });
+    const flintc_bin_path = try std.fmt.allocPrint(allocator, "{s}{c}flintc{s}", .{ toolchain_install_path, sep, ext });
     defer allocator.free(flintc_bin_path);
 
-    const fls_bin_path = try std.fmt.allocPrint(allocator, "{s}{c}fls{s}", .{ toolchain_bin_path, sep, ext });
+    const fls_bin_path = try std.fmt.allocPrint(allocator, "{s}{c}fls{s}", .{ toolchain_install_path, sep, ext });
     defer allocator.free(fls_bin_path);
 
     try net.downloadFile(io, allocator, artifacts.flintc.url, flintc_bin_path);
