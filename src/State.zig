@@ -294,7 +294,6 @@ pub fn dump(writer: *std.Io.Writer) !void {
     }
 
     try writer.writeAll(
-        \\    },
         \\    .installed_targets = .{
     );
     if (state.?.installed_targets.len == 0) {
