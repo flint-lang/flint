@@ -156,6 +156,13 @@ fn printHelp(writer: *std.Io.Writer) !void {
         \\                                  '<version>' option is provided
         \\  switch <language> <version>     Use specific version of the 'fip-<language>' IM
         \\
+        \\Additional argument information:
+        \\  <language>  When modifying an Interop Module, for example 'fip-c', the '<language>' argument must
+        \\              be 'c', not 'fip-c'
+        \\  <version>   The version of the interop modules is the actual release version of the specific IM,
+        \\              for example 'v0.4.2-r0' for the first revision of the IM compatible with 'v0.4.2'
+        \\
+        \\
     );
     try writer.flush();
 }
