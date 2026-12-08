@@ -234,8 +234,8 @@ fn list(
                             if (!std.mem.eql(u8, installed_version, release.version)) {
                                 continue;
                             }
+                            try stdout.writeAll(" [installed]");
                         }
-                        try stdout.writeAll(" [installed]");
                     }
                     for (fip_active_list) |active| {
                         if (!std.mem.eql(u8, active.language, lang)) {
