@@ -242,6 +242,7 @@ pub fn dump(writer: *std.Io.Writer) !void {
                 \\            .language = {q},
                 \\            .version = {q},
                 \\        }},
+                \\
             , active);
         }
         try writer.writeAll(
@@ -264,6 +265,7 @@ pub fn dump(writer: *std.Io.Writer) !void {
             try writer.print(
                 \\        .{{
                 \\            .language = {q},
+                \\
             , .{installed.language});
             if (installed.versions.len == 0) {
                 try writer.writeAll(
@@ -286,6 +288,10 @@ pub fn dump(writer: *std.Io.Writer) !void {
                     \\
                 );
             }
+            try writer.writeAll(
+                \\        },
+                \\
+            );
         }
         try writer.writeAll(
             \\    },
