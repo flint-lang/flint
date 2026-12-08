@@ -94,7 +94,7 @@ pub fn deinit() void {
 pub fn delete(io: std.Io, allocator: std.mem.Allocator, toolchain_path: []const u8) !void {
     deinit();
 
-    const registry_path = try std.fmt.allocPrint(allocator, "{s}{c}registry.zon", .{ toolchain_path, std.Io.Dir.path.sep });
+    const registry_path = try allocator.print("{s}{c}registry.zon", .{ toolchain_path, std.Io.Dir.path.sep });
     defer allocator.free(registry_path);
 
     std.Io.Dir.cwd().deleteFile(io, registry_path) catch |err| switch (err) {
@@ -240,8 +240,8 @@ pub fn getToolchainFromVersion(version: []const u8) !*Toolchain {
 fn getRegistryFileContent(io: std.Io, allocator: std.mem.Allocator, toolchain_path: []const u8) ![:0]const u8 {
     const url = "https://raw.githubusercontent.com/flint-lang/flint/main/registry.zon";
     const registry_path: []const u8 = switch (builtin.os.tag) {
-        .windows => try std.fmt.allocPrint(allocator, "{s}\\registry.zon", .{toolchain_path}),
-        .linux => try std.fmt.allocPrint(allocator, "{s}/registry.zon", .{toolchain_path}),
+        .windows => try allocator.print("{s}\\registry.zon", .{toolchain_path}),
+        .linux => try allocator.print("{s}/registry.zon", .{toolchain_path}),
         else => @panic("Unsupported OS"),
     };
     defer allocator.free(registry_path);

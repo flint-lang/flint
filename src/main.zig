@@ -52,16 +52,16 @@ fn getToolchainPath(io: std.Io, allocator: std.mem.Allocator, environ_map: *cons
                 std.log.err("Failed to get environment variable '%LOCALAPPDATA%'", .{});
                 return error.GetToolchainPathFailed;
             };
-            const full_path = try std.fmt.allocPrint(allocator, "{s}\\Flint\\Toolchain", .{localappdata});
+            const full_path = try allocator.print("{s}\\Flint\\Toolchain", .{localappdata});
             try std.Io.Dir.cwd().createDirPath(io, full_path);
             break :blk full_path;
         },
         .linux => blk: {
             const full_path =
                 if (environ_map.get("XDG_DATA_HOME")) |xdg_data_home|
-                    try std.fmt.allocPrint(allocator, "{s}/flint", .{xdg_data_home})
+                    try allocator.print("{s}/flint", .{xdg_data_home})
                 else if (environ_map.get("HOME")) |home|
-                    try std.fmt.allocPrint(allocator, "{s}/.local/share/flint", .{home})
+                    try allocator.print("{s}/.local/share/flint", .{home})
                 else {
                     std.log.err("Failed to get either environment variable '$XDG_DATA_HOME' or '$HOME'", .{});
                     return error.GetToolchainPathFailed;
@@ -504,21 +504,21 @@ fn installPlatformArtifacts(
     version: []const u8,
 ) !void {
     const sep = std.Io.Dir.path.sep;
-    const toolchain_versions_path = try std.fmt.allocPrint(allocator, "{s}{c}toolchain", .{ toolchain_path, sep });
+    const toolchain_versions_path = try allocator.print("{s}{c}toolchain", .{ toolchain_path, sep });
     defer allocator.free(toolchain_versions_path);
     try std.Io.Dir.cwd().createDirPath(io, toolchain_versions_path);
 
-    const toolchain_install_path = try std.fmt.allocPrint(allocator, "{s}{c}{s}", .{ toolchain_versions_path, sep, version });
+    const toolchain_install_path = try allocator.print("{s}{c}{s}", .{ toolchain_versions_path, sep, version });
     defer allocator.free(toolchain_install_path);
     try std.Io.Dir.cwd().createDirPath(io, toolchain_install_path);
     errdefer std.Io.Dir.cwd().deleteTree(io, toolchain_install_path) catch @panic("Dir Deletion Failed");
 
     const ext: []const u8 = if (builtin.os.tag == .windows) ".exe" else "";
 
-    const flintc_bin_path = try std.fmt.allocPrint(allocator, "{s}{c}flintc{s}", .{ toolchain_install_path, sep, ext });
+    const flintc_bin_path = try allocator.print("{s}{c}flintc{s}", .{ toolchain_install_path, sep, ext });
     defer allocator.free(flintc_bin_path);
 
-    const fls_bin_path = try std.fmt.allocPrint(allocator, "{s}{c}fls{s}", .{ toolchain_install_path, sep, ext });
+    const fls_bin_path = try allocator.print("{s}{c}fls{s}", .{ toolchain_install_path, sep, ext });
     defer allocator.free(fls_bin_path);
 
     try net.downloadFile(io, allocator, artifacts.flintc.url, flintc_bin_path);
@@ -541,19 +541,19 @@ fn installPlatformArtifacts(
 fn installBundle(io: std.Io, allocator: std.mem.Allocator, bundle: *const Registry.Toolchain.Bundle, toolchain_path: []const u8) !void {
     const sep = std.Io.Dir.path.sep;
 
-    const bundles_dir = try std.fmt.allocPrint(allocator, "{s}{c}bundles", .{ toolchain_path, sep });
+    const bundles_dir = try allocator.print("{s}{c}bundles", .{ toolchain_path, sep });
     defer allocator.free(bundles_dir);
     try std.Io.Dir.cwd().createDirPath(io, bundles_dir);
 
-    const bundle_dir = try std.fmt.allocPrint(allocator, "{s}{c}{s}", .{ bundles_dir, sep, bundle.id });
+    const bundle_dir = try allocator.print("{s}{c}{s}", .{ bundles_dir, sep, bundle.id });
     defer allocator.free(bundle_dir);
     try std.Io.Dir.cwd().deleteTree(io, bundle_dir);
     try std.Io.Dir.cwd().createDirPath(io, bundle_dir);
 
-    const bundle_file = try std.fmt.allocPrint(allocator, "{s}.tar.gz", .{bundle_dir});
+    const bundle_file = try allocator.print("{s}.tar.gz", .{bundle_dir});
     defer allocator.free(bundle_file);
 
-    const bundle_url = try std.fmt.allocPrint(allocator, "https://github.com/flint-lang/flint/releases/download/bundles/{s}.tar.gz", .{bundle.id});
+    const bundle_url = try allocator.print("https://github.com/flint-lang/flint/releases/download/bundles/{s}.tar.gz", .{bundle.id});
     defer allocator.free(bundle_url);
 
     try net.downloadFile(io, allocator, bundle_url, bundle_file);

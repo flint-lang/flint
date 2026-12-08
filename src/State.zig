@@ -30,8 +30,8 @@ pub fn get(io: std.Io, allocator: std.mem.Allocator, arena: std.mem.Allocator, t
     }
 
     const state_path: []const u8 = switch (builtin.os.tag) {
-        .windows => try std.fmt.allocPrint(allocator, "{s}\\state.zon", .{toolchain_path}),
-        .linux => try std.fmt.allocPrint(allocator, "{s}/state.zon", .{toolchain_path}),
+        .windows => try allocator.print("{s}\\state.zon", .{toolchain_path}),
+        .linux => try allocator.print("{s}/state.zon", .{toolchain_path}),
         else => @panic("Unsupported OS"),
     };
     defer allocator.free(state_path);
@@ -412,7 +412,7 @@ pub fn removeToolchainInstalled(
         }
         try new_list.append(allocator, installed);
     } else if (removal_id) |id| {
-        const version_path = try std.fmt.allocPrint(allocator, "{0s}{1c}toolchain{1c}{2s}", .{ toolchain_path, sep, version });
+        const version_path = try allocator.print("{0s}{1c}toolchain{1c}{2s}", .{ toolchain_path, sep, version });
         defer allocator.free(version_path);
         try std.Io.Dir.cwd().deleteTree(io, version_path);
         allocator.free(state.?.toolchain_installed[id]);
@@ -439,11 +439,11 @@ pub fn removeToolchainInstalled(
                 continue;
             }
             for (toolchain.bundles) |bundle| {
-                const bundle_dir = try std.fmt.allocPrint(allocator, "{0s}{1c}bundles{1c}{2s}", .{ toolchain_path, sep, bundle.id });
+                const bundle_dir = try allocator.print("{0s}{1c}bundles{1c}{2s}", .{ toolchain_path, sep, bundle.id });
                 defer allocator.free(bundle_dir);
                 try std.Io.Dir.cwd().deleteTree(io, bundle_dir);
 
-                const bundle_file = try std.fmt.allocPrint(allocator, "{0s}{1c}bundles{1c}{2s}.tar.gz", .{ toolchain_path, sep, bundle.id });
+                const bundle_file = try allocator.print("{0s}{1c}bundles{1c}{2s}.tar.gz", .{ toolchain_path, sep, bundle.id });
                 defer allocator.free(bundle_file);
                 std.Io.Dir.cwd().deleteFile(io, bundle_file) catch |err| switch (err) {
                     error.FileNotFound => {},
@@ -476,7 +476,7 @@ pub fn removeTargetInstalled(
     for (state.?.installed_targets) |installed| {
         if (installed.equals(triple)) {
             std.debug.assert(!removed);
-            const version_path = try std.fmt.allocPrint(allocator, "{0s}{1c}targets{1c}{2s}", .{
+            const version_path = try allocator.print("{0s}{1c}targets{1c}{2s}", .{
                 toolchain_path,
                 sep,
                 triple_str,
@@ -532,8 +532,8 @@ pub fn setActiveToolchain(
 
 fn save(io: std.Io, allocator: std.mem.Allocator, toolchain_path: []const u8) !void {
     const state_path: []const u8 = switch (builtin.os.tag) {
-        .windows => try std.fmt.allocPrint(allocator, "{s}\\state.zon", .{toolchain_path}),
-        .linux => try std.fmt.allocPrint(allocator, "{s}/state.zon", .{toolchain_path}),
+        .windows => try allocator.print("{s}\\state.zon", .{toolchain_path}),
+        .linux => try allocator.print("{s}/state.zon", .{toolchain_path}),
         else => @panic("Unsupported OS"),
     };
     defer allocator.free(state_path);
@@ -546,7 +546,7 @@ fn save(io: std.Io, allocator: std.mem.Allocator, toolchain_path: []const u8) !v
 
     // Always delete the active symlink, only re-create it if a toolchain is active
     const sep = std.fs.path.sep;
-    const active_toolchain_path = try std.fmt.allocPrint(allocator, "{0s}{1c}toolchain{1c}active", .{ toolchain_path, sep });
+    const active_toolchain_path = try allocator.print("{0s}{1c}toolchain{1c}active", .{ toolchain_path, sep });
     defer allocator.free(active_toolchain_path);
     if (builtin.os.tag == .windows) {
         std.Io.Dir.cwd().deleteDir(io, active_toolchain_path) catch |err| switch (err) {
@@ -560,13 +560,13 @@ fn save(io: std.Io, allocator: std.mem.Allocator, toolchain_path: []const u8) !v
         };
     }
     if (state.?.toolchain_active) |target| {
-        const target_path = try std.fmt.allocPrint(allocator, "{0s}{1c}toolchain{1c}{2s}", .{ toolchain_path, sep, target });
+        const target_path = try allocator.print("{0s}{1c}toolchain{1c}{2s}", .{ toolchain_path, sep, target });
         defer allocator.free(target_path);
 
         try std.Io.Dir.cwd().symLink(io, target_path, active_toolchain_path, .{ .is_directory = true });
     }
 
-    const active_bundle_path = try std.fmt.allocPrint(allocator, "{0s}{1c}bundles{1c}active", .{ toolchain_path, sep });
+    const active_bundle_path = try allocator.print("{0s}{1c}bundles{1c}active", .{ toolchain_path, sep });
     defer allocator.free(active_bundle_path);
     if (builtin.os.tag == .windows) {
         std.Io.Dir.cwd().deleteDir(io, active_bundle_path) catch |err| switch (err) {
@@ -580,7 +580,7 @@ fn save(io: std.Io, allocator: std.mem.Allocator, toolchain_path: []const u8) !v
         };
     }
     if (state.?.bundle_active) |target| {
-        const target_path = try std.fmt.allocPrint(allocator, "{0s}{1c}bundles{1c}{2s}", .{ toolchain_path, sep, target });
+        const target_path = try allocator.print("{0s}{1c}bundles{1c}{2s}", .{ toolchain_path, sep, target });
         defer allocator.free(target_path);
 
         try std.Io.Dir.cwd().symLink(io, target_path, active_bundle_path, .{ .is_directory = true });
