@@ -19,6 +19,7 @@ const parsers = .{
     .command = clap.parsers.enumeration(Commands),
     .language = clap.parsers.string,
     .version = clap.parsers.string,
+    .@"fip-version" = clap.parsers.string,
 };
 const params = clap.parseParamsComptime(
     \\-h, --help    Display this help and exit
@@ -29,6 +30,9 @@ const language_params = clap.parseParamsComptime(
 );
 const version_params = clap.parseParamsComptime(
     \\<version>
+);
+const fip_version_params = clap.parseParamsComptime(
+    \\<fip-version>
 );
 
 pub fn main(
@@ -65,8 +69,33 @@ pub fn main(
         try printHelp(stderr);
         return 1;
     };
+    if (command == .update) {
+        // Force-download of the registry to get the newest versions
+        try Registry.delete(io, gpa, toolchain_path);
+    }
     const language: ?[]const u8 = switch (command) {
         .help => null,
+        .update => blk: {
+            var iter_cpy = iter;
+            var language_res = try clap.parseEx(clap.Help, &language_params, parsers, &iter_cpy, .{
+                .diagnostic = &diag,
+                .allocator = gpa,
+                .terminating_positional = 0,
+            });
+            defer language_res.deinit();
+            break :blk if (language_res.positionals[0]) |lang| b2: {
+                // Check if this argument is a langauge parameter, if its not a known language then it will be
+                // interpreted as a FIP version
+                for ((try Registry.get(io, gpa, arena, toolchain_path)).fip) |fip| {
+                    for (fip.modules) |module| {
+                        if (std.mem.eql(u8, module.language, lang)) {
+                            iter = iter_cpy;
+                            break :b2 lang;
+                        }
+                    }
+                } else break :b2 null;
+            } else null;
+        },
         else => blk: {
             var language_res = try clap.parseEx(clap.Help, &language_params, parsers, &iter, .{
                 .diagnostic = &diag,
@@ -87,6 +116,25 @@ pub fn main(
     };
     const version: ?[]const u8 = switch (command) {
         .help, .list => null,
+        .update => blk: {
+            var version_res = try clap.parseEx(clap.Help, &fip_version_params, parsers, &iter, .{
+                .diagnostic = &diag,
+                .allocator = gpa,
+                .terminating_positional = 0,
+            });
+            defer version_res.deinit();
+            break :blk if (version_res.positionals[0]) |ver| b2: {
+                for ((try Registry.get(io, gpa, arena, toolchain_path)).fip) |fip| {
+                    if (std.mem.eql(u8, fip.version, ver)) {
+                        break :b2 ver;
+                    }
+                } else {
+                    // Unrecognized option
+                    std.log.err("Unrecognized option: {s}", .{ver});
+                    return 1;
+                }
+            } else null;
+        },
         else => blk: {
             var version_res = try clap.parseEx(clap.Help, &version_params, parsers, &iter, .{
                 .diagnostic = &diag,
@@ -112,14 +160,8 @@ pub fn main(
         },
         .list => list(io, gpa, arena, toolchain_path, stdout, language),
         .install => install(io, gpa, arena, toolchain_path, stdin, stdout, language, version),
-        .update => {
-            std.log.debug("'update' command not implemented yet", .{});
-            return 1;
-        },
-        .remove => {
-            std.log.debug("'remove' command not implemented yet", .{});
-            return 1;
-        },
+        .update => update(io, gpa, arena, toolchain_path, stdin, stdout, language, version),
+        .remove => remove(io, gpa, arena, toolchain_path, stdout, language, version),
         .@"switch" => State.setActiveFip(io, gpa, arena, toolchain_path, language.?, version.?),
     };
 }
@@ -139,27 +181,32 @@ fn printHelp(writer: *std.Io.Writer) !void {
     try writer.writeAll(
         \\
         \\Available commands are:
-        \\  help                            Print this help message
-        \\  list [<language>]               List all available and installed versions of the 'fip-<language>'
-        \\                                  Interop Module.
-        \\                                  Lists all available and installed interop modules from all
-        \\                                  languages if no '<language>' option is provided
-        \\  install <language> [<version>]  Install a specific <version> of the 'fip-<language>' IM
-        \\                                  Installs the IM used by the currently active Flint version if no
-        \\                                  '<version>' option is provided
-        \\  update <language> [<version>]   Check for updates of the 'fip-<language>' IM
-        \\                                  Checks the IM used by the currently active Flint version if no
-        \\                                  '<version>' option is provided
-        \\  remove <language> [<version>]   Remove a specific version of the 'fip-<language>' IM
-        \\                                  Removes the IM used by the currently active Flint version if no
-        \\                                  '<version>' option is provided
-        \\  switch <language> <version>     Use specific version of the 'fip-<language>' IM
+        \\  help                Print this help message
+        \\
+        \\  list                List all available and installed versions of the 'fip-<language>' Interop Module
+        \\    [<language>]        If omitted: Lists all available and installed interop modules from all languages
+        \\
+        \\  install             Install a specific <version> of the 'fip-<language>' IM
+        \\    <language>
+        \\    [<version>]         If omitted: Installs the IM used by the currently active Flint version
+        \\
+        \\  update              Check for updates of the 'fip-<language>' IM
+        \\    [<language>]        If omitted: Checks the IMs of all installed languages
+        \\    [<fip-version>]     If omitted: Checks the <fip-version> used by the currently active Flint version
+        \\
+        \\  remove              Remove a specific version of the 'fip-<language>' IM
+        \\    <language>
+        \\    [<version>]         If omitted: Removes the IM used by the currently active Flint version
+        \\
+        \\  switch              Use specific version of the 'fip-<language>' IM
+        \\    <language>
+        \\    <version>
         \\
         \\Additional argument information:
-        \\  <language>  When modifying an Interop Module, for example 'fip-c', the '<language>' argument must
-        \\              be 'c', not 'fip-c'
-        \\  <version>   The version of the interop modules is the actual release version of the specific IM,
-        \\              for example 'v0.4.2-r0' for the first revision of the IM compatible with 'v0.4.2'
+        \\  <language>      The language identifier of an Interop Module. For example, use 'c' for 'fip-c',
+        \\                  not 'fip-c' itself.
+        \\  <version>       The exact version of an Interop Module, for example 'v0.4.1-r0'
+        \\  <fip-version>   The FIP compatibility version, for example `v0.4.1`
         \\
         \\
     );
@@ -292,7 +339,7 @@ fn install(
                 continue;
             }
         } else if (version) |ver| {
-            if (!std.mem.startsWith(u8, ver, fip.version)) {
+            if (!isReleaseForFipVersion(ver, fip.version)) {
                 continue;
             }
         }
@@ -442,4 +489,143 @@ fn installPlatformArtifact(
         defer flintc_file.close(io);
         try flintc_file.setPermissions(io, .executable_file);
     }
+}
+
+fn update(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    toolchain_path: []const u8,
+    stdin: *std.Io.Reader,
+    stdout: *std.Io.Writer,
+    language: ?[]const u8,
+    version: ?[]const u8,
+) !u8 {
+    const fip_version = if (version) |ver| ver else blk: {
+        if ((try State.get(io, gpa, arena, toolchain_path)).toolchain_active) |active| {
+            for ((try Registry.get(io, gpa, arena, toolchain_path)).toolchain) |toolchain| {
+                if (std.mem.eql(u8, toolchain.version, active)) {
+                    break :blk toolchain.fip_version;
+                }
+            }
+        } else {
+            std.log.err("No active Flint toolchain detected, 'fip update' thus requires setting the <fip-version> argument", .{});
+            return 1;
+        }
+        unreachable;
+    };
+    for ((try Registry.get(io, gpa, arena, toolchain_path)).fip) |fip| {
+        if (!std.mem.eql(u8, fip.version, fip_version)) {
+            continue;
+        }
+        for (fip.modules) |module| {
+            if (language) |lang| {
+                if (!std.mem.eql(u8, module.language, lang)) {
+                    continue;
+                }
+            }
+            var installed: std.ArrayList([]const u8) = .empty;
+            defer installed.deinit(gpa);
+            for ((try State.get(io, gpa, arena, toolchain_path)).fip_installed) |fip_installed| {
+                if (!std.mem.eql(u8, fip_installed.language, module.language)) {
+                    continue;
+                }
+                for (fip_installed.versions) |ver| {
+                    if (isReleaseForFipVersion(ver, fip.version)) {
+                        try installed.append(gpa, try arena.dupe(u8, ver));
+                    }
+                }
+            }
+            if (installed.items.len == 0) {
+                // There are no IM versions installed compatible with this language + FIP version, so no need to update them
+                continue;
+            }
+            const newest_im_version = try getNewestIMVersionFromFipVersionAndLanguage(
+                io,
+                gpa,
+                arena,
+                toolchain_path,
+                module.language,
+                fip_version,
+            ) orelse continue;
+
+            // Install newest version if not already present
+            const is_newest_installed = for (installed.items) |installed_version| {
+                if (std.mem.eql(u8, installed_version, newest_im_version)) {
+                    break true;
+                }
+            } else false;
+            if (is_newest_installed) {
+                std.log.info("No new 'fip-{s}' version available, newest version is still {s}", .{ module.language, newest_im_version });
+            } else {
+                const res = try install(io, gpa, arena, toolchain_path, stdin, stdout, module.language, newest_im_version);
+                if (res != 0) {
+                    return res;
+                }
+            }
+            var res = try State.setActiveFip(io, gpa, arena, toolchain_path, module.language, newest_im_version);
+            if (res != 0) {
+                return res;
+            }
+
+            // Delete all older versions, if present
+            for (installed.items) |old_version| {
+                if (std.mem.eql(u8, old_version, newest_im_version)) {
+                    continue;
+                }
+                res = try remove(io, gpa, arena, toolchain_path, stdout, module.language, old_version);
+                if (res != 0) {
+                    return res;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+fn isReleaseForFipVersion(release_version: []const u8, fip_version: []const u8) bool {
+    return release_version.len > fip_version.len and
+        std.mem.startsWith(u8, release_version, fip_version) and
+        release_version[fip_version.len] == '-';
+}
+
+fn getNewestIMVersionFromFipVersionAndLanguage(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    toolchain_path: []const u8,
+    language: []const u8,
+    fip_version: []const u8,
+) !?[]const u8 {
+    for ((try Registry.get(io, gpa, arena, toolchain_path)).fip) |fip| {
+        if (!std.mem.eql(u8, fip.version, fip_version)) {
+            continue;
+        }
+        for (fip.modules) |module| {
+            if (std.mem.eql(u8, module.language, language) and module.releases.len > 0) {
+                return module.releases[0].version;
+            }
+        }
+    }
+    return null;
+}
+
+fn remove(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    toolchain_path: []const u8,
+    stdout: *std.Io.Writer,
+    language: ?[]const u8,
+    version: ?[]const u8,
+) !u8 {
+    _ = io;
+    _ = gpa;
+    _ = arena;
+    _ = toolchain_path;
+    _ = stdout;
+    _ = language;
+    _ = version;
+    std.log.debug("'remove' command not implemented yet", .{});
+    return 1;
 }
